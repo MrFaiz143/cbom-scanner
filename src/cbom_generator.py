@@ -2,6 +2,12 @@
 CBOM Generator - CycloneDX 1.6 format mein report banata hai.
 Yeh India ke NQM roadmap ke according standard format hai.
 
+v1.1.0 Changes:
+- Ek hi (file, algorithm) ke saare occurrences ab CBOM me aate hain
+  (pehle sirf pehli line aati thi)
+- Nayi properties: 'migration-urgency' aur 'occurrence-count'
+- Naye algorithms: EdDSA, X25519 (quantum-vulnerable) + primitive mapping
+
 v1.0.0 Changes:
 - 'quantum-vulnerable' property ab sirf RSA/ECDSA/ECDH/DH/DSA ke liye true
 - Nayi property 'algorithm-category' (quantum_vulnerable / weak_classical / configuration)
@@ -17,7 +23,7 @@ import json
 import uuid
 import sys
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Config se PQC mapping import
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +40,8 @@ CATEGORY_WEAK = 'weak_classical'
 CATEGORY_CONFIG = 'configuration'
 
 # Purane saved scans me 'category' nahi hota, isliye naam se nikalte hain
-_QUANTUM_ALGOS = {'RSA', 'ECDSA', 'ECDH', 'DH', 'DHE', 'DSA'}
+# (names upper-case me compare hote hain, isliye 'EdDSA' ki jagah 'EDDSA')
+_QUANTUM_ALGOS = {'RSA', 'ECDSA', 'ECDH', 'DH', 'DHE', 'DSA', 'EDDSA', 'X25519'}
 _WEAK_ALGOS = {'SHA-1', 'MD5', '3DES', 'RC4', 'DES'}
 
 
@@ -51,6 +58,11 @@ def get_category(finding):
     return CATEGORY_CONFIG
 
 
+def _get_urgency(finding, pqc):
+    """Urgency: finding me ho to wahi, warna config se, warna N/A."""
+    return finding.get('migration_urgency') or pqc.get('urgency') or 'N/A'
+
+
 def generate_cbom(scan_results, output_path=None):
     """
     Scan results ko CycloneDX 1.6 CBOM format mein convert karo.
@@ -62,23 +74,32 @@ def generate_cbom(scan_results, output_path=None):
     Returns:
         dict: CycloneDX CBOM
     """
-    components = []
-    seen = set()
+    # (location, algorithm) -> component. Insertion order bana rehta hai.
+    components_by_key = {}
 
     for finding in scan_results.get('findings', []):
         # Folder scan me 'file' hota hai, network scan me 'source'/'context'
         location = finding.get('file') or finding.get('source') or 'network'
         algo = finding['algorithm']
 
+        occurrence = {
+            'location': location,
+            'line': finding.get('line', 0),
+            'additionalContext': finding.get('context', '')
+        }
+
         key = (location, algo)
-        if key in seen:
+        if key in components_by_key:
+            # Same file + same algorithm: sirf naya occurrence jodo
+            occurrences = components_by_key[key]['evidence']['occurrences']
+            if occurrence not in occurrences:
+                occurrences.append(occurrence)
             continue
-        seen.add(key)
 
         category = get_category(finding)
         pqc = PQC_REPLACEMENTS.get(algo, {})
 
-        component = {
+        components_by_key[key] = {
             'type': 'cryptographic-asset',
             'bom-ref': f"crypto-{uuid.uuid4().hex[:8]}",
             'name': algo,
@@ -96,11 +117,7 @@ def generate_cbom(scan_results, output_path=None):
                 }
             },
             'evidence': {
-                'occurrences': [{
-                    'location': location,
-                    'line': finding.get('line', 0),
-                    'additionalContext': finding.get('context', '')
-                }]
+                'occurrences': [occurrence]
             },
             'properties': [
                 {'name': 'risk-level', 'value': finding.get('risk', 'UNKNOWN')},
@@ -108,12 +125,21 @@ def generate_cbom(scan_results, output_path=None):
                 {'name': 'algorithm-category', 'value': category},
                 {'name': 'quantum-vulnerable',
                  'value': 'true' if category == CATEGORY_QUANTUM else 'false'},
+                {'name': 'migration-urgency', 'value': _get_urgency(finding, pqc)},
                 {'name': 'recommended-replacement', 'value': pqc.get('replacement', 'N/A')},
                 {'name': 'nist-standard', 'value': pqc.get('standard', 'N/A')},
                 {'name': 'migration-note', 'value': pqc.get('note', '')},
             ]
         }
-        components.append(component)
+
+    components = list(components_by_key.values())
+
+    # Occurrence count har component pe (sab occurrences jud jaane ke baad)
+    for component in components:
+        count = len(component['evidence']['occurrences'])
+        component['properties'].append(
+            {'name': 'occurrence-count', 'value': str(count)}
+        )
 
     cbom = {
         'bomFormat': 'CycloneDX',
@@ -121,7 +147,7 @@ def generate_cbom(scan_results, output_path=None):
         'serialNumber': f"urn:uuid:{uuid.uuid4()}",
         'version': 1,
         'metadata': {
-            'timestamp': datetime.utcnow().isoformat() + 'Z',
+            'timestamp': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
             'tools': [{
                 'vendor': APP_NAME,
                 'name': 'cbom-scanner',
@@ -149,7 +175,9 @@ def _get_primitive(algorithm):
     primitives = {
         'RSA': 'pke',
         'ECDSA': 'signature',
+        'EdDSA': 'signature',
         'ECDH': 'key-agree',
+        'X25519': 'key-agree',
         'DSA': 'signature',
         'DH': 'key-agree',
         'DHE': 'key-agree',
@@ -193,6 +221,15 @@ if __name__ == "__main__":
             {
                 'file': 'example.py',
                 'line': 57,
+                'algorithm': 'RSA',
+                'category': 'quantum_vulnerable',
+                'risk': 'HIGH',
+                'reason': "Shor's algorithm breaks RSA",
+                'context': 'key2 = RSA.generate(4096)',
+            },
+            {
+                'file': 'example.py',
+                'line': 80,
                 'algorithm': 'MD5',
                 'category': 'weak_classical',
                 'risk': 'HIGH',

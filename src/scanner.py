@@ -1,7 +1,15 @@
 """
-CBOM Scanner - Main Scanning Module (v0.6.0)
+CBOM Scanner - Main Scanning Module (v0.7.0)
 Yeh module code files ko scan karta hai aur cryptographic
 algorithms ko detect karta hai.
+
+v0.7.0 Changes (Step 3b):
+- NEW algorithms: 3DES, DES, RC4 (weak_classical) aur EdDSA (Ed25519/Ed448),
+  X25519 (quantum_vulnerable)
+- Recommendation ab config.py ke PQC_REPLACEMENTS se aati hai (single source of truth),
+  scanner ki apni duplicate RECOMMENDATIONS dict hata di
+- AES-128 jaan-bujhkar flag nahi kiya: NIST ke hisaab se AES-128 acceptable hai
+  (quantum me bhi), isliye false alarm hota
 
 v0.6.0 Changes (Step 2 - client-ready findings):
 - NEW: Har finding me 'recommendation' (NIST PQC replacement) aur
@@ -41,6 +49,8 @@ v0.3.0 Changes:
 
 import os
 import re
+import sys
+import warnings
 from datetime import datetime
 
 
@@ -165,6 +175,83 @@ VULNERABLE_ALGORITHMS = {
             r'from\s+hashlib\s+import\s+md5',
         ]
     },
+    '3DES': {
+        'risk': 'MEDIUM',
+        'category': CATEGORY_WEAK,
+        'reason': "3DES (Triple DES) is deprecated; 64-bit blocks are open to Sweet32 attacks (classically weak, not a quantum issue)",
+        'patterns': [
+            r'getInstance\s*\(\s*["\']DESede',
+            r'TripleDESCryptoServiceProvider',
+            r'TripleDES\.Create',
+            r'algorithms\.TripleDES',
+            r'from\s+Crypto\.Cipher\s+import\s+DES3',
+            r'(?<![A-Za-z])DES3\.new\s*\(',
+            r'createCipher(iv)?\s*\(\s*["\'](des-ede3|des3)',
+            r'EVP_des_ede',
+            r'(?<![A-Za-z])des\.NewTripleDESCipher',
+        ]
+    },
+    'DES': {
+        'risk': 'HIGH',
+        'category': CATEGORY_WEAK,
+        'reason': "DES has a 56-bit key and is broken by brute force (classically weak, not a quantum issue)",
+        'patterns': [
+            r'getInstance\s*\(\s*["\']DES(/|["\'])',
+            r'(?<!Triple)DESCryptoServiceProvider',
+            r'(?<![A-Za-z])DES\.Create',
+            r'from\s+Crypto\.Cipher\s+import\s+DES\b',
+            r'(?<![A-Za-z])DES\.new\s*\(',
+            r'createCipher(iv)?\s*\(\s*["\']des(-(cbc|ecb|cfb|ofb))?["\']',
+            r'EVP_des_(cbc|ecb|cfb|ofb)\b',
+            r'(?<![A-Za-z_])DES_(ecb|cbc|ncbc)_encrypt',
+            r'(?<![A-Za-z])des\.NewCipher',
+        ]
+    },
+    'RC4': {
+        'risk': 'HIGH',
+        'category': CATEGORY_WEAK,
+        'reason': "RC4 stream cipher has known biases and is prohibited in TLS (classically weak, not a quantum issue)",
+        'patterns': [
+            r'getInstance\s*\(\s*["\'](RC4|ARCFOUR)',
+            r'from\s+Crypto\.Cipher\s+import\s+ARC4',
+            r'(?<![A-Za-z])ARC4\.new\s*\(',
+            r'algorithms\.ARC4',
+            r'createCipher(iv)?\s*\(\s*["\']rc4',
+            r'EVP_rc4',
+            r'RC4_set_key',
+            r'(?<![A-Za-z])rc4\.NewCipher',
+        ]
+    },
+    'EdDSA': {
+        'risk': 'HIGH',
+        'category': CATEGORY_QUANTUM,
+        'reason': "Shor's algorithm breaks EdDSA (Ed25519/Ed448) as it is elliptic-curve based (quantum-vulnerable)",
+        'patterns': [
+            r'^\s*ssh-ed25519\s+AAAA',
+            r'(?<![A-Za-z])ed25519\.Ed25519PrivateKey',
+            r'(?<![A-Za-z])ed448\.Ed448PrivateKey',
+            r'(?<![A-Za-z])ed25519\.GenerateKey',
+            r'generateKeyPair(Sync)?\s*\(\s*["\']ed(25519|448)',
+            r'KeyPairGenerator\.getInstance\s*\(\s*["\'](Ed25519|Ed448|EdDSA)',
+            r'crypto\.subtle.*Ed25519',
+            r'nacl\.signing\b',
+            r'["\']EdDSA["\']',
+        ]
+    },
+    'X25519': {
+        'risk': 'HIGH',
+        'category': CATEGORY_QUANTUM,
+        'reason': "Shor's algorithm breaks X25519/X448 key agreement as it is elliptic-curve based (quantum-vulnerable)",
+        'patterns': [
+            r'(?<![A-Za-z])x25519\.X25519PrivateKey',
+            r'(?<![A-Za-z])x448\.X448PrivateKey',
+            r'generateKeyPair(Sync)?\s*\(\s*["\']x(25519|448)',
+            r'(?<![A-Za-z])ecdh\.X25519',
+            r'curve25519\.X25519',
+            r'(KeyAgreement|KeyPairGenerator)\.getInstance\s*\(\s*["\']X(25519|448)',
+            r'crypto\.subtle.*X25519',
+        ]
+    },
 }
 
 # Patterns ek baar compile karo (scan tez hota hai)
@@ -173,37 +260,34 @@ COMPILED_PATTERNS = {
     for algo, info in VULNERABLE_ALGORITHMS.items()
 }
 
-# Client report ke liye: kya karna hai + kitni jaldi
-RECOMMENDATIONS = {
-    'RSA': {
-        'recommendation': "Migrate to ML-KEM (FIPS 203) for key establishment and ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures; use hybrid (classical + PQC) during transition.",
-        'urgency': 'HIGH',
-    },
-    'ECDSA': {
-        'recommendation': "Migrate signatures to ML-DSA (FIPS 204) or SLH-DSA (FIPS 205); start with long-lived signing keys and use hybrid signatures during transition.",
-        'urgency': 'MEDIUM',
-    },
-    'ECDH': {
-        'recommendation': "Replace with ML-KEM (FIPS 203), using hybrid key exchange (classical + ML-KEM) in the transition. Key exchange is exposed to harvest-now-decrypt-later.",
-        'urgency': 'HIGH',
-    },
-    'DSA': {
-        'recommendation': "DSA is legacy (not approved for new signature generation under FIPS 186-5). Replace with ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
-        'urgency': 'MEDIUM',
-    },
-    'DH': {
-        'recommendation': "Replace with ML-KEM (FIPS 203), using hybrid key exchange in the transition. Key exchange is exposed to harvest-now-decrypt-later.",
-        'urgency': 'HIGH',
-    },
-    'SHA-1': {
-        'recommendation': "Replace with SHA-256/SHA-384 or SHA-3. Classical weakness, not a quantum issue - fix as normal security hygiene.",
-        'urgency': 'FIX_NOW',
-    },
-    'MD5': {
-        'recommendation': "Replace with SHA-256/SHA-384 or SHA-3 (for passwords use Argon2, bcrypt or scrypt). Classical weakness, not a quantum issue - fix now.",
-        'urgency': 'FIX_NOW',
-    },
-}
+# ============================================================
+# PQC MAPPING (config.py se - recommendation ka single source of truth)
+# ============================================================
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        from config import PQC_REPLACEMENTS
+except Exception as e:
+    print(f"[WARN] config.py load nahi hua ({e}) - recommendations khali rahenge")
+    PQC_REPLACEMENTS = {}
+
+
+def get_recommendation(algorithm):
+    """Algorithm ke liye client-readable recommendation (config se)."""
+    info = PQC_REPLACEMENTS.get(algorithm)
+    if not info:
+        return ''
+    text = f"Replace with {info.get('replacement', 'N/A')} ({info.get('standard', 'N/A')})."
+    if info.get('note'):
+        text += f" {info['note']}"
+    return text
+
+
+def get_urgency(algorithm):
+    """Algorithm ki migration urgency: HIGH / MEDIUM / FIX_NOW (config se)."""
+    return PQC_REPLACEMENTS.get(algorithm, {}).get('urgency', '')
+
 
 # File extensions jo scan karne hain
 SCANNABLE_EXTENSIONS = (
@@ -324,7 +408,7 @@ STRONG_CODE = re.compile(r'[=(]|\bimport\b|\brequire\b')
 PEM_HEADER = re.compile(r'-----BEGIN\s+[A-Z ]+-----')
 
 # SSH public key lines (ssh-rsa AAAA... user@host)
-SSH_KEY_LINE = re.compile(r'^\s*(ssh-rsa|ssh-dss|ecdsa-sha2-nistp\d+)\s+AAAA')
+SSH_KEY_LINE = re.compile(r'^\s*(ssh-rsa|ssh-dss|ecdsa-sha2-nistp\d+|ssh-ed25519)\s+AAAA')
 
 
 def get_algorithm_category(algorithm):
@@ -445,8 +529,8 @@ def scan_file(filepath):
                             'reason': info['reason'],
                             'context': line.strip()[:120],
                             'matched_pattern': pattern_str,
-                            'recommendation': RECOMMENDATIONS.get(algo, {}).get('recommendation', ''),
-                            'migration_urgency': RECOMMENDATIONS.get(algo, {}).get('urgency', ''),
+                            'recommendation': get_recommendation(algo),
+                            'migration_urgency': get_urgency(algo),
                         })
                         break  # Ek line mein ek hi finding per algorithm
     except Exception as e:
