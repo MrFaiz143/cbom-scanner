@@ -1208,12 +1208,14 @@ def _service_findings_for_report(service, host):
     out = []
     if not isinstance(service, dict):
         return out
-    source = service.get('target') or host or 'network'
+    target = service.get('target') or host or 'network'
     for item in service.get('findings') or []:
         if not isinstance(item, dict):
             continue
         f = dict(item)
-        f.setdefault('source', source)
+        # Location = host:port; finding ka apna 'source' (jaise "TLS cipher suite") bracket me
+        origin = f.get('source')
+        f['source'] = f"{target} ({origin})" if origin else target
         if not f.get('context'):
             f['context'] = f.get('reason') or f.get('description') or ''
         out.append(f)

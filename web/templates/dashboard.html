@@ -200,6 +200,33 @@
             .nav-links { flex-wrap: wrap; justify-content: center; }
             .container { padding: 20px 15px; }
         }
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.06); color: #e6edf3; border: 1px solid #2a3050;
+        }
+        .btn-secondary:hover { background: rgba(74, 158, 255, 0.12); border-color: #4a9eff; }
+        .export-buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+        button.scan-pro-download { background: none; border: none; cursor: pointer; color: inherit; font-family: inherit; }
+        .scan-pro-download:hover { background: rgba(74, 158, 255, 0.12); }
+
+        .modal {
+            position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
+            background: rgba(5, 8, 16, 0.75); padding: 20px;
+        }
+        .modal-card {
+            width: 100%; max-width: 460px; padding: 28px;
+            background: linear-gradient(145deg, #1a1f35, #131829);
+            border: 1px solid #2a3050; border-radius: 18px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+        }
+        .modal-card h3 { color: #00d4ff; margin-bottom: 6px; }
+        .modal-sub { color: #8b95b0; font-size: 0.9em; margin-bottom: 8px; }
+        .modal-card label { display: block; font-size: 0.8em; color: #8b95b0; text-transform: uppercase; letter-spacing: 1px; margin: 14px 0 6px; }
+        .modal-card input {
+            width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #2a3050;
+            background: #0a0e1a; color: #e6edf3; font-size: 0.95em; font-family: 'Inter', sans-serif;
+        }
+        .modal-card input:focus { outline: none; border-color: #4a9eff; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+        .modal-hint { color: #8b95b0; font-size: 0.8em; margin-top: 14px; }
         .hidden { display: none !important; }
     </style>
 </head>
@@ -321,8 +348,27 @@
                         <p>Apna latest scan report PDF format mein download karo</p>
                     </div>
                 </div>
-                <button onclick="downloadPDF()" class="btn btn-primary">📥 Download PDF</button>
+                <div class="export-buttons">
+                    <button onclick="openLatestClientReport()" class="btn btn-primary">📑 Client Report</button>
+                    <button onclick="downloadPDF()" class="btn btn-secondary">📥 Download PDF</button>
+                </div>
             </div>
+        </div>
+    </div>
+
+    <div id="report-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+        <div class="modal-card">
+            <h3 id="report-modal-title">📑 Client Report</h3>
+            <p class="modal-sub">Report Master's Mind Technologies ke naam se banegi.</p>
+            <label for="rm-client">Client name</label>
+            <input id="rm-client" type="text" maxlength="120" placeholder="e.g. ABC Pvt Ltd" autocomplete="off">
+            <label for="rm-scope">Scope (kya scan hua)</label>
+            <input id="rm-scope" type="text" maxlength="200" placeholder="e.g. Website srk.one / Application source code" autocomplete="off">
+            <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" onclick="closeReportModal()">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="submitReportModal()">Open Report</button>
+            </div>
+            <p class="modal-hint">Report khulne ke baad upar "Print / Save as PDF" dabao. Print dialog mein "Headers and footers" OFF aur "Background graphics" ON rakho.</p>
         </div>
     </div>
 
@@ -443,6 +489,7 @@
                         <div class="scan-pro-count">${escapeHtml(r.total_findings)}</div>
                         <div class="scan-pro-label">findings</div>
                     </div>
+                    <button type="button" class="scan-pro-download" title="Client Report (Master's Mind Technologies)" data-scan-id="${escapeHtml(r.id)}" data-scan-type="${escapeHtml(r.scan_type)}" data-target="${escapeHtml(r.target)}" onclick="openReportModal(this)">📑</button>
                     <a href="/api/report/${encodeURIComponent(r.id)}/pdf" class="scan-pro-download" title="Download PDF">📥</a>
                 </div>
             `).join('');
@@ -456,6 +503,56 @@
                 window.location.href = `/api/report/${encodeURIComponent(data.reports[0].id)}/pdf`;
             } catch (error) { alert('❌ Error: ' + error.message); }
         }
+
+        // ---------- Client Report (Master's Mind Technologies branding) ----------
+        let reportModalState = { id: null, type: '', target: '' };
+
+        function openReportModalFor(id, scanType, target) {
+            reportModalState = { id: id, type: scanType || '', target: target || '' };
+            let savedClient = '';
+            try { savedClient = localStorage.getItem('cbom_client_name') || ''; } catch (e) {}
+            document.getElementById('rm-client').value = savedClient;
+            // Folder scan ka target server ka path hota hai, wo client ko nahi dikhana
+            document.getElementById('rm-scope').value = reportModalState.type === 'folder' ? '' : reportModalState.target;
+            document.getElementById('report-modal').classList.remove('hidden');
+            document.getElementById('rm-client').focus();
+        }
+
+        function openReportModal(el) {
+            openReportModalFor(el.dataset.scanId, el.dataset.scanType, el.dataset.target);
+        }
+
+        async function openLatestClientReport() {
+            try {
+                const data = await apiGet('/api/reports');
+                if (!data.reports || data.reports.length === 0) { alert('❌ Koi scan nahi mila. Pehle scan karo.'); return; }
+                const r = data.reports[0];
+                openReportModalFor(r.id, r.scan_type, r.target);
+            } catch (error) { alert('❌ Error: ' + error.message); }
+        }
+
+        function closeReportModal() {
+            document.getElementById('report-modal').classList.add('hidden');
+        }
+
+        function submitReportModal() {
+            const client = document.getElementById('rm-client').value.trim();
+            if (!client) { alert('Client ka naam daalo.'); return; }
+            let scope = document.getElementById('rm-scope').value.trim();
+            if (!scope) scope = reportModalState.type === 'folder' ? 'Application source code' : reportModalState.target;
+            try { localStorage.setItem('cbom_client_name', client); } catch (e) {}
+            const url = `/api/report/${encodeURIComponent(reportModalState.id)}/html`
+                + `?client_name=${encodeURIComponent(client)}&scope=${encodeURIComponent(scope)}`;
+            window.open(url, '_blank');
+            closeReportModal();
+        }
+
+        document.addEventListener('keydown', (e) => {
+            const modal = document.getElementById('report-modal');
+            if (modal.classList.contains('hidden')) return;
+            if (e.key === 'Escape') closeReportModal();
+            if (e.key === 'Enter' && e.target.tagName === 'INPUT') submitReportModal();
+        });
 
         async function logout() {
             await fetch('/api/auth/logout', { credentials: 'same-origin' });
