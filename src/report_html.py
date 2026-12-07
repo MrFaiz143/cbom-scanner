@@ -179,7 +179,9 @@ def generate_html_report(scan_results, client_name="Client", scope_label=None,
 
     scope = scope_label or scan_results.get('folder') or scan_results.get('host') or 'Not specified'
     today = report_date or datetime.now().strftime('%d %B %Y')
-    scan_time = str(scan_results.get('scan_time') or '')[:19].replace('T', ' ') or 'N/A'
+    # 'scan_time_display' ho (jaise web app se IST label ke saath) to wahi dikhao
+    scan_time = scan_results.get('scan_time_display') or (
+        str(scan_results.get('scan_time') or '')[:19].replace('T', ' ') or 'N/A')
     report_id = f"MMT-QRA-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
     tool = f"{APP_NAME} {APP_VERSION}".strip()
 

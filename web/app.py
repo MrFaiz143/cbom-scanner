@@ -822,7 +822,7 @@ RISK_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 # Shor's algorithm se tootne wale (quantum-vulnerable)
 QUANTUM_VULN_PREFIXES = (
     "RSA", "ECDSA", "ECDH", "EC", "DH", "DSA", "DIFFIE",
-    "ED25519", "ED448", "X25519", "X448",
+    "ED25519", "ED448", "EDDSA", "X25519", "X448",
 )
 # Classically weak (quantum ki wajah se nahi)
 WEAK_ALGO_PREFIXES = ("MD5", "SHA-1", "SHA1", "3DES", "DES", "RC4")
@@ -1197,6 +1197,91 @@ async def export_report_pdf(scan_id: int, session_token: Optional[str] = Cookie(
     except Exception as e:
         logger.exception("PDF export failed")
         return JSONResponse({"error": f"PDF export failed: {str(e)[:150]}"}, status_code=500)
+
+
+# ============================================================
+# HTML REPORT (client-ready, browser me Print -> Save as PDF)
+# Master's Mind Technologies branding, urgency + roadmap ke saath
+# ============================================================
+def _service_findings_for_report(service, host):
+    """Ek network service ke findings ko report ke format me badlo."""
+    out = []
+    if not isinstance(service, dict):
+        return out
+    source = service.get('target') or host or 'network'
+    for item in service.get('findings') or []:
+        if not isinstance(item, dict):
+            continue
+        f = dict(item)
+        f.setdefault('source', source)
+        if not f.get('context'):
+            f['context'] = f.get('reason') or f.get('description') or ''
+        out.append(f)
+    return out
+
+
+def _flatten_for_html_report(data):
+    """Folder / network / multi scan data ko flat 'findings' list me badlo."""
+    flat = []
+    if 'hosts' in data:
+        for h in data.get('hosts') or []:
+            if isinstance(h, dict):
+                for s in h.get('services') or []:
+                    flat.extend(_service_findings_for_report(s, h.get('host')))
+    elif 'services' in data:
+        for s in data.get('services') or []:
+            flat.extend(_service_findings_for_report(s, data.get('host')))
+    else:
+        flat.extend(x for x in (data.get('findings') or []) if isinstance(x, dict))
+    return flat
+
+
+@app.get("/api/report/{scan_id}/html", response_class=HTMLResponse)
+async def export_report_html(
+    scan_id: int,
+    client_name: str = "Client",
+    scope: Optional[str] = None,
+    session_token: Optional[str] = Cookie(None),
+):
+    user = await get_user_from_session(session_token)
+    if not user:
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+
+    scan = await get_scan_by_id(user['id'], scan_id)
+    if not scan:
+        return JSONResponse({"error": "Report not found"}, status_code=404)
+
+    data = scan['report_data']
+    if isinstance(data, str):
+        data = json.loads(data)
+    if not isinstance(data, dict):
+        data = {}
+
+    # DB me time UTC hai, report me IST dikhao
+    created = scan.get('created_at')
+    scan_time = (
+        (created + timedelta(hours=5, minutes=30)).strftime("%d %b %Y, %H:%M IST")
+        if hasattr(created, "strftime") else "N/A"
+    )
+
+    report_input = {
+        'scan_time_display': scan_time,
+        'folder': data.get('folder') if isinstance(data.get('folder'), str) else '',
+        'files_scanned': data.get('files_scanned', 0),
+        'findings': _flatten_for_html_report(data),
+    }
+
+    try:
+        from report_html import generate_html_report
+        html_report = generate_html_report(
+            report_input,
+            client_name=(client_name or "Client").strip()[:120] or "Client",
+            scope_label=(scope or scan.get('target') or "Not specified")[:200],
+        )
+        return HTMLResponse(content=html_report, headers={"Cache-Control": "no-store"})
+    except Exception as e:
+        logger.exception("HTML report failed")
+        return JSONResponse({"error": f"Report failed: {str(e)[:150]}"}, status_code=500)
 
 
 # ============================================================
