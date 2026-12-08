@@ -1238,11 +1238,28 @@ def _flatten_for_html_report(data):
     return flat
 
 
+def _collect_services_for_report(data):
+    """Network / multi scan ke saare services (TLS inventory table ke liye)."""
+    out = []
+    if 'hosts' in data:
+        for h in data.get('hosts') or []:
+            if isinstance(h, dict):
+                for s in h.get('services') or []:
+                    if isinstance(s, dict):
+                        out.append(s)
+    elif 'services' in data:
+        for s in data.get('services') or []:
+            if isinstance(s, dict):
+                out.append(s)
+    return out
+
+
 @app.get("/api/report/{scan_id}/html", response_class=HTMLResponse)
 async def export_report_html(
     scan_id: int,
     client_name: str = "Client",
     scope: Optional[str] = None,
+    ref: Optional[str] = None,
     session_token: Optional[str] = Cookie(None),
 ):
     user = await get_user_from_session(session_token)
@@ -1271,6 +1288,7 @@ async def export_report_html(
         'folder': data.get('folder') if isinstance(data.get('folder'), str) else '',
         'files_scanned': data.get('files_scanned', 0),
         'findings': _flatten_for_html_report(data),
+        'services': _collect_services_for_report(data),
     }
 
     try:
@@ -1279,11 +1297,51 @@ async def export_report_html(
             report_input,
             client_name=(client_name or "Client").strip()[:120] or "Client",
             scope_label=(scope or scan.get('target') or "Not specified")[:200],
+            reference=(ref or "")[:80],
         )
         return HTMLResponse(content=html_report, headers={"Cache-Control": "no-store"})
     except Exception as e:
         logger.exception("HTML report failed")
         return JSONResponse({"error": f"Report failed: {str(e)[:150]}"}, status_code=500)
+
+
+@app.get("/api/report/{scan_id}/cbom")
+async def export_report_cbom(scan_id: int, session_token: Optional[str] = Cookie(None)):
+    """CycloneDX 1.6 CBOM (JSON) download - client report ke saath dene ke liye."""
+    user = await get_user_from_session(session_token)
+    if not user:
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+
+    scan = await get_scan_by_id(user['id'], scan_id)
+    if not scan:
+        return JSONResponse({"error": "Report not found"}, status_code=404)
+
+    data = scan['report_data']
+    if isinstance(data, str):
+        data = json.loads(data)
+    if not isinstance(data, dict):
+        data = {}
+
+    try:
+        from cbom_generator import generate_cbom
+        folder = data.get('folder') if isinstance(data.get('folder'), str) else ''
+        findings = []
+        for f in _flatten_for_html_report(data):
+            f = dict(f)
+            # Folder scan me server ka poora path nahi, scan-root ke relative path
+            loc = f.get('file')
+            if folder and isinstance(loc, str) and loc.startswith(folder):
+                f['file'] = loc[len(folder):].lstrip('/\\') or loc
+            findings.append(f)
+        cbom = generate_cbom({'findings': findings})
+        return Response(
+            content=json.dumps(cbom, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f"attachment; filename=cbom_{scan_id}.json"},
+        )
+    except Exception as e:
+        logger.exception("CBOM export failed")
+        return JSONResponse({"error": f"CBOM export failed: {str(e)[:150]}"}, status_code=500)
 
 
 # ============================================================

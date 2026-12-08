@@ -345,12 +345,12 @@
                     <div class="export-icon">📄</div>
                     <div>
                         <h3>Export Full Report</h3>
-                        <p>Apna latest scan report PDF format mein download karo</p>
+                        <p>Latest scan ki client report banao (PDF ke liye Print, Save as PDF) aur CBOM JSON download karo</p>
                     </div>
                 </div>
                 <div class="export-buttons">
                     <button onclick="openLatestClientReport()" class="btn btn-primary">📑 Client Report</button>
-                    <button onclick="downloadPDF()" class="btn btn-secondary">📥 Download PDF</button>
+                    <button onclick="downloadCBOM()" class="btn btn-secondary">🧾 Download CBOM</button>
                 </div>
             </div>
         </div>
@@ -364,6 +364,8 @@
             <input id="rm-client" type="text" maxlength="120" placeholder="e.g. ABC Pvt Ltd" autocomplete="off">
             <label for="rm-scope">Scope (kya scan hua)</label>
             <input id="rm-scope" type="text" maxlength="200" placeholder="e.g. Website srk.one / Application source code" autocomplete="off">
+            <label for="rm-ref">Reference no. (optional)</label>
+            <input id="rm-ref" type="text" maxlength="80" placeholder="e.g. PO number / authorisation reference" autocomplete="off">
             <div class="modal-actions">
                 <button type="button" class="btn btn-secondary" onclick="closeReportModal()">Cancel</button>
                 <button type="button" class="btn btn-primary" onclick="submitReportModal()">Open Report</button>
@@ -490,17 +492,17 @@
                         <div class="scan-pro-label">findings</div>
                     </div>
                     <button type="button" class="scan-pro-download" title="Client Report (Master's Mind Technologies)" data-scan-id="${escapeHtml(r.id)}" data-scan-type="${escapeHtml(r.scan_type)}" data-target="${escapeHtml(r.target)}" onclick="openReportModal(this)">📑</button>
-                    <a href="/api/report/${encodeURIComponent(r.id)}/pdf" class="scan-pro-download" title="Download PDF">📥</a>
+                    <a href="/api/report/${encodeURIComponent(r.id)}/cbom" class="scan-pro-download" title="Download CBOM (JSON)" download>🧾</a>
                 </div>
             `).join('');
         }
 
-        async function downloadPDF() {
+        async function downloadCBOM() {
             try {
                 const data = await apiGet('/api/reports');
                 if (!data.reports || data.reports.length === 0) { alert('❌ Koi report nahi mili. Pehle scan karo.'); return; }
                 // reports newest-first aate hain, to [0] latest scan hai
-                window.location.href = `/api/report/${encodeURIComponent(data.reports[0].id)}/pdf`;
+                window.location.href = `/api/report/${encodeURIComponent(data.reports[0].id)}/cbom`;
             } catch (error) { alert('❌ Error: ' + error.message); }
         }
 
@@ -514,6 +516,7 @@
             document.getElementById('rm-client').value = savedClient;
             // Folder scan ka target server ka path hota hai, wo client ko nahi dikhana
             document.getElementById('rm-scope').value = reportModalState.type === 'folder' ? '' : reportModalState.target;
+            document.getElementById('rm-ref').value = '';
             document.getElementById('report-modal').classList.remove('hidden');
             document.getElementById('rm-client').focus();
         }
@@ -541,8 +544,10 @@
             let scope = document.getElementById('rm-scope').value.trim();
             if (!scope) scope = reportModalState.type === 'folder' ? 'Application source code' : reportModalState.target;
             try { localStorage.setItem('cbom_client_name', client); } catch (e) {}
+            const ref = document.getElementById('rm-ref').value.trim();
             const url = `/api/report/${encodeURIComponent(reportModalState.id)}/html`
-                + `?client_name=${encodeURIComponent(client)}&scope=${encodeURIComponent(scope)}`;
+                + `?client_name=${encodeURIComponent(client)}&scope=${encodeURIComponent(scope)}`
+                + (ref ? `&ref=${encodeURIComponent(ref)}` : '');
             window.open(url, '_blank');
             closeReportModal();
         }
